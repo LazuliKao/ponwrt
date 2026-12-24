@@ -88,12 +88,12 @@ Subject: [PATCH] net: airoha: learn the DS field from each direction at bind tim
  static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
  					struct sk_buff *skb,
  					u32 hash, bool rx_wlan,
-@@ -1251,6 +1321,8 @@
- 				    AIROHA_FOE_IB1_BIND_PACKET_TYPE))
+@@ -1501,6 +1568,8 @@
+ 				 hash, index, e->cookie);
  			continue;
- 		if (!airoha_ppe_foe_compare_entry(e, hwe))
-+			continue;
+ 		}
 +		if (!airoha_ppe_bind_qos(e, skb))
- 			continue;
++			continue;
  
  		e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
+ 		e->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,

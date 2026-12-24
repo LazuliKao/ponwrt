@@ -8,7 +8,7 @@ per-port and per-direction gates. Do not add the transport to firewall zones.
 
 --- a/root/usr/share/ucode/fw4.uc
 +++ b/root/usr/share/ucode/fw4.uc
-@@ -551,3 +551,10 @@
+@@ -649,6 +649,13 @@
  		devices = sort(uniq(devices));
  
 +		// FMCS routed paths use the physical transport, not the bridge port.
@@ -18,4 +18,7 @@ per-port and per-direction gates. Do not add the transport to firewall zones.
 +			devices = sort(uniq(devices));
 +		}
 +
- 		if (!nft_try_hw_offload(devices)) {
+ 		// the same devices serve a hardware flowtable: the software path
+ 		// takes the flows the hardware does not
+ 		if (this.default_option("flow_offloading_hw") &&
+ 		    length(devices) && !nft_try_hw_offload(devices)) {
