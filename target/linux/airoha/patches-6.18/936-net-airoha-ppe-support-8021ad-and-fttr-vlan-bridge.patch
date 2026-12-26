@@ -9,64 +9,22 @@ HM2004-DU uses standard Linux 802.1Q (0x8100) VLAN subinterfaces
    program AIROHA_FOE_IB1_BIND_VPM according to the outer TPID
    (0=none/SP, 1=0x8100, 2=0x88a8) instead of vlan.num. Keep inner
    802.1ad and DSA/WLAN/PON 802.1ad rejected with -EOPNOTSUPP.
-2. Recognize 802.1ad and 802.1Q VLAN subinterfaces of fttr0 in
-   airoha_fttr_direction_allowed(), unwrap redirected fttr0 VLAN egress
-   into fttr0 + outer VLAN push (validating same non-VLAN bridge for
-   ONU-pair flows), and register an indirect TC flowtable block callback
-   so bridge flowtables containing fttr1..fttrN bind to the PPE.
+2. Unwrap redirected fttr0 VLAN egress into fttr0 + outer VLAN push
+   (validating same non-VLAN bridge for ONU-pair flows), and register an
+   indirect TC flowtable block callback so bridge flowtables containing
+   fttr1..fttrN bind to the PPE.
 
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -16,6 +16,8 @@
- #include <net/route.h>
+@@ -17,6 +17,7 @@
  #include <net/netfilter/nf_flow_table.h>
  #include <linux/rtnetlink.h>
-+#include <linux/if_vlan.h>
+ #include <linux/if_vlan.h>
 +#include <linux/if_bridge.h>
  
  #include "airoha_regs.h"
  #include "airoha_eth.h"
-@@ -106,6 +108,15 @@ static bool airoha_fttr_bridge_alias(struct net_device *dev)
- 	return alias;
- }
- 
-+static bool airoha_fttr_vlan_dev(struct net_device *dev,
-+				 struct net_device *lower)
-+{
-+	return dev && lower && is_vlan_dev(dev) &&
-+	       vlan_dev_real_dev(dev) == lower &&
-+	       (vlan_dev_vlan_proto(dev) == htons(ETH_P_8021AD) ||
-+		vlan_dev_vlan_proto(dev) == htons(ETH_P_8021Q));
-+}
-+
- static bool airoha_fttr_direction_allowed(struct airoha_eth *eth,
-                                          struct flow_cls_offload *f)
- {
-@@ -133,18 +143,18 @@ static bool airoha_fttr_direction_allowed(struct airoha_eth *eth,
- 		dev_put(lower);
- 		return false;
- 	}
-+	in = ingress == lower || airoha_fttr_vlan_dev(ingress, lower);
- 	if (ingress)
- 		dev_put(ingress);
--	in = meta.mask->ingress_ifindex == U32_MAX &&
--	     meta.key->ingress_ifindex == lower->ifindex;
- 	flow_action_for_each(i, act, &rule->action) {
- 		if (act->id != FLOW_ACTION_REDIRECT)
- 			continue;
- 		if (airoha_fttr_bridge_alias(act->dev)) {
- 			dev_put(lower);
- 			return false;
- 		}
--		out |= act->dev == lower;
-+		out |= act->dev == lower ||
-+		       airoha_fttr_vlan_dev(act->dev, lower);
- 	}
- 	dev_put(lower);
- 	if (!in && !out)
-@@ -610,23 +620,26 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
- 	u32 qdata = FIELD_PREP(AIROHA_FOE_SHAPER_ID, 0x7f), ports_pad, val;
- 	struct net_device *slave_dev;
+@@ -612,7 +613,7 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
  	struct airoha_foe_mac_info_common *l2;
  	int wlan_etype = -EINVAL, dsa_port;
  	u32 pon_tag = 0;
@@ -75,9 +33,7 @@ HM2004-DU uses standard Linux 802.1Q (0x8100) VLAN subinterfaces
  
  	slave_dev = airoha_ppe_resolve_bridge_port(netdev, data);
  	if (slave_dev)
- 		netdev = slave_dev;
- 	dsa_port = airoha_get_dsa_port(&netdev);
- 
+@@ -622,11 +623,14 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
  	memset(hwe, 0, sizeof(*hwe));
  	*egress_dev = NULL;
  
@@ -93,9 +49,9 @@ HM2004-DU uses standard Linux 802.1Q (0x8100) VLAN subinterfaces
  	      FIELD_PREP(AIROHA_FOE_IB1_BIND_PPPOE, data->pppoe.num) |
  	      AIROHA_FOE_IB1_BIND_TTL;
  	hwe->ib1 = val;
-@@ -664,6 +678,10 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
- 		}
- 	}
+@@ -714,6 +718,10 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
+ 	if (slave_dev)
+ 		dev_put(slave_dev);
  
 +	if (vpm == 2 && (wlan_etype >= 0 || dsa_port >= 0 ||
 +			 (pon_tag & AIROHA_PON_QDMA_VALID)))
@@ -104,7 +60,7 @@ HM2004-DU uses standard Linux 802.1Q (0x8100) VLAN subinterfaces
  	if (is_multicast_ether_addr(data->eth.h_dest))
  		val |= AIROHA_FOE_IB2_MULTICAST;
  
-@@ -1528,8 +1546,10 @@ static int airoha_ppe_flow_offload_replace_impl(struct airoha_eth *eth,
+@@ -1580,8 +1588,10 @@ static int airoha_ppe_flow_offload_replace_impl(struct airoha_eth *eth,
  		case FLOW_ACTION_CSUM:
  			break;
  		case FLOW_ACTION_VLAN_PUSH:
@@ -117,7 +73,7 @@ HM2004-DU uses standard Linux 802.1Q (0x8100) VLAN subinterfaces
  				return -EOPNOTSUPP;
  
  			data.vlan.hdr[data.vlan.num].id = act->vlan.vid;
-@@ -1550,6 +1571,51 @@ static int airoha_ppe_flow_offload_replace_impl(struct airoha_eth *eth,
+@@ -1601,6 +1611,53 @@ static int airoha_ppe_flow_offload_replace_impl(struct airoha_eth *eth,
  		}
  	}
  
@@ -131,6 +87,8 @@ HM2004-DU uses standard Linux 802.1Q (0x8100) VLAN subinterfaces
 +			struct flow_match_meta meta;
 +			struct net_device *ingress;
 +
++			if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META))
++				return -EOPNOTSUPP;
 +			flow_rule_match_meta(rule, &meta);
 +			ingress = dev_get_by_index(dev_net(lower),
 +						   meta.key->ingress_ifindex);
@@ -169,7 +127,7 @@ HM2004-DU uses standard Linux 802.1Q (0x8100) VLAN subinterfaces
  	*stage = "ether-address";
  	if (!is_valid_ether_addr(data.eth.h_source) ||
  	    !is_valid_ether_addr(data.eth.h_dest))
-@@ -2005,6 +2072,82 @@ void airoha_ppe_put_dev(struct airoha_ppe_dev *dev)
+@@ -2050,6 +2107,82 @@ void airoha_ppe_put_dev(struct airoha_ppe_dev *dev)
  }
  EXPORT_SYMBOL_GPL(airoha_ppe_put_dev);
  
@@ -252,7 +210,7 @@ HM2004-DU uses standard Linux 802.1Q (0x8100) VLAN subinterfaces
  int airoha_ppe_init(struct airoha_eth *eth)
  {
  	int foe_size, err, ppe_num_stats_entries;
-@@ -2066,8 +2208,14 @@ int airoha_ppe_init(struct airoha_eth *eth)
+@@ -2111,8 +2244,14 @@ int airoha_ppe_init(struct airoha_eth *eth)
  	if (err)
  		goto error_l2_flow_table_destroy;
  
@@ -267,7 +225,7 @@ HM2004-DU uses standard Linux 802.1Q (0x8100) VLAN subinterfaces
  error_l2_flow_table_destroy:
  	rhashtable_destroy(&ppe->l2_flows);
  error_flow_table_destroy:
-@@ -2080,6 +2228,9 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+@@ -2125,6 +2264,9 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
  {
  	struct airoha_npu *npu;
  
