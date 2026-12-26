@@ -941,16 +941,18 @@ diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/air
  	foe_size = ppe_num_entries * sizeof(struct airoha_foe_entry);
  	ppe->foe = dmam_alloc_coherent(eth->dev, foe_size, &ppe->foe_dma,
  				       GFP_KERNEL);
-@@ -2372,6 +3076,9 @@
- 	err = airoha_ppe_debugfs_init(ppe);
+@@ -2376,7 +3080,11 @@
+ 	err = flow_indr_dev_register(airoha_ppe_indr_setup_cb, eth);
  	if (err)
- 		goto error_l2_flow_table_destroy;
+ 		goto error_debugfs_remove;
++
 +	debugfs_create_file("intra_flows", 0400, ppe->debugfs_dir, ppe,
 +			    &airoha_intra_fops);
 +	schedule_delayed_work(&ppe->intra_gc, 2 * HZ);
  
  	return 0;
  
+ error_debugfs_remove:
 @@ -2755,7 +3462,20 @@
  {
  	struct airoha_npu *npu;

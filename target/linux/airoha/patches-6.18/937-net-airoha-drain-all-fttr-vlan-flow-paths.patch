@@ -6,14 +6,14 @@ these netdevs can reach fttr128. Reducing the direction mask closes
 admission for new rules, but an existing fttr128 flow survives because the
 cleanup only visits fttr0..fttr16. It keeps forwarding in hardware.
 
-Find 802.1ad FTTR ports by their lower device, and use the same predicate
-to identify unresolved bridge paths and to drain their rules. Visit each
-affected bridge once, including a bridge with only high-numbered FTTR
-ports. Preserve coverage of the native HM2004-DU FMCS port names.
+Find 802.1ad and 802.1Q FTTR VLAN ports by their lower device (fttr0),
+and use the same predicate to identify unresolved bridge paths and to
+drain their rules. Visit each affected bridge once, including a bridge
+with only high-numbered FTTR ports.
 
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -34,14 +34,59 @@
+@@ -34,14 +34,50 @@
   */
  static unsigned int fttr_offload_directions = 7;
  
@@ -22,22 +22,13 @@ ports. Preserve coverage of the native HM2004-DU FMCS port names.
 +{
 +	return dev && lower && is_vlan_dev(dev) &&
 +	       vlan_dev_real_dev(dev) == lower &&
-+	       vlan_dev_vlan_proto(dev) == htons(ETH_P_8021AD);
++	       (vlan_dev_vlan_proto(dev) == htons(ETH_P_8021AD) ||
++		vlan_dev_vlan_proto(dev) == htons(ETH_P_8021Q));
 +}
 +
 +static bool airoha_fttr_port(struct net_device *dev, struct net_device *lower)
 +{
-+	const char *name = dev->name;
-+
-+	if (dev == lower || airoha_fttr_vlan_dev(dev, lower))
-+		return true;
-+	if (is_vlan_dev(dev) || strncmp(name, "fttr", 4))
-+		return false;
-+
-+	/* Native FMCS VPORTs have no VLAN lower-device relationship. */
-+	return (name[4] >= '1' && name[4] <= '9' && !name[5]) ||
-+	       (name[4] == '1' && name[5] >= '0' && name[5] <= '6' &&
-+		!name[6]);
++	return dev == lower || airoha_fttr_vlan_dev(dev, lower);
 +}
 +
 +static bool airoha_fttr_bridge_alias(struct net_device *dev,
@@ -106,7 +97,7 @@ ports. Preserve coverage of the native HM2004-DU FMCS port names.
  	WRITE_ONCE(fttr_offload_directions, mask);
  unlock:
  	rtnl_unlock();
-@@ -84,38 +123,6 @@
+@@ -84,39 +113,6 @@
  MODULE_PARM_DESC(fttr_offload_directions,
                  "FTTR PPE directions: bit0=upstream bit1=downstream bit2=ONU pair");
  
@@ -139,7 +130,8 @@ ports. Preserve coverage of the native HM2004-DU FMCS port names.
 -{
 -	return dev && lower && is_vlan_dev(dev) &&
 -	       vlan_dev_real_dev(dev) == lower &&
--	       vlan_dev_vlan_proto(dev) == htons(ETH_P_8021AD);
+-	       (vlan_dev_vlan_proto(dev) == htons(ETH_P_8021AD) ||
+-		vlan_dev_vlan_proto(dev) == htons(ETH_P_8021Q));
 -}
 -
  static bool airoha_fttr_direction_allowed(struct airoha_eth *eth,

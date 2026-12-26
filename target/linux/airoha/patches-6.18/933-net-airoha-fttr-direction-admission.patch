@@ -1,11 +1,10 @@
 From: FTTR maintainers
 Subject: [PATCH] net: airoha: gate FTTR hardware rules by packet direction
 
-The logical routed path bypasses the FMCS TC adapter. Enforce direction
-policy at the common PPE replace entry, including duplicate callbacks.
-Changing policy closes admission before synchronously draining netfilter
-flows involving the FTTR lower device. Never hold flow_offload_mutex while
-draining: destroy callbacks take it themselves.
+Enforce FTTR direction policy at the common PPE replace entry, including
+duplicate callbacks. Changing policy closes admission before synchronously
+draining netfilter flows involving the FTTR lower device. Never hold
+flow_offload_mutex while draining: destroy callbacks take it themselves.
 
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c

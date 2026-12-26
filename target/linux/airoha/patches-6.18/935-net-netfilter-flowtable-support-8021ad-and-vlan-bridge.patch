@@ -1,9 +1,9 @@
 From: FTTR maintainers
 Subject: [PATCH] net: netfilter: flowtable: support 802.1ad VLAN and VLAN bridge ports
 
-AN4475-G2 demultiplexes FTTR ONUs onto IEEE 802.1ad (0x88a8) VLAN
-subinterfaces (fttr1..fttr16) over fttr0 and bridges them into br-lan.
-Extend netfilter flowtable matching, software encap lookup/pop, and
+FTTR platforms demultiplex ONUs onto IEEE 802.1ad (0x88a8) or IEEE 802.1Q
+(0x8100) VLAN subinterfaces (fttr1..fttrN) over fttr0 and bridge them into
+br-lan. Extend netfilter flowtable matching, software encap lookup/pop, and
 hardware TC VLAN push/pop rule generation to handle ETH_P_8021AD in
 addition to ETH_P_8021Q.
 
@@ -103,7 +103,7 @@ lookup and hardware TC redirect both observe the bridge port cleanly.
  
  	nft_dev_path_info(&stack, &info, dst_ha, &ft->data);
  
-+	/* Keep VLAN bridge ports (e.g. 802.1ad fttrN) anchored on dst_dev
++	/* Keep VLAN bridge ports (e.g. 802.1ad/802.1Q fttrN) anchored on dst_dev
 +	 * for software bridge lookup while leaving hardware offload to unwrap.
 +	 */
 +	if (info.indev != dst_dev && is_vlan_dev(dst_dev) &&

@@ -1,0 +1,49 @@
+From: FTTR maintainers
+Subject: [PATCH] net: airoha: pad short 802.1Q TX frames on fttr0
+
+The H3C HM2004-DU micro-OLT FPGA strips the outer 802.1Q transport tag on
+fttr0 and drops downstream frames at or below 60 bytes (excluding FCS),
+which causes standard Linux 802.1Q VLAN subinterfaces to lose ARP (46B)
+and bare TCP ACKs (58B).
+
+Pad only short 802.1Q frames on fttr0 in place to 68 bytes (64 bytes when
+the 802.1Q tag is carried in skb->vlan_tci) before entering QDMA. Normal
+sized frames and 802.1ad (AN4475-G2) stay on the zero-copy fast path
+untouched.
+
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -3258,10 +3258,33 @@ error:
+ 	return NETDEV_TX_OK;
+ }
+ 
+ static netdev_tx_t airoha_dev_xmit(struct sk_buff *skb,
+ 				   struct net_device *netdev)
+ {
++	/* HM2004-DU FPGA strips outer 802.1Q on fttr0 and drops short frames
++	 * (<= 60B excl. FCS). Pad only short 802.1Q frames in place; normal
++	 * frames and 802.1ad (AN4475) stay zero-copy.
++	 */
++	if (unlikely(skb->len < 68 && !strcmp(netdev->name, "fttr0"))) {
++		unsigned int min_len = 0;
++
++		if (skb_vlan_tag_present(skb) &&
++		    skb->vlan_proto == htons(ETH_P_8021Q))
++			min_len = 64;
++		else if (skb->protocol == htons(ETH_P_8021Q) ||
++			 (skb_headlen(skb) >= ETH_HLEN &&
++			  ((struct ethhdr *)skb->data)->h_proto ==
++			  htons(ETH_P_8021Q)))
++			min_len = 68;
++
++		if (min_len && skb->len < min_len &&
++		    skb_put_padto(skb, min_len)) {
++			dev_core_stats_tx_dropped_inc(netdev);
++			return NETDEV_TX_OK;
++		}
++	}
++
+ 	return airoha_dev_xmit_common(skb, netdev, netdev_priv(netdev), NULL);
+ }
+ 
+ static void airoha_pon_read_datapath_stats(

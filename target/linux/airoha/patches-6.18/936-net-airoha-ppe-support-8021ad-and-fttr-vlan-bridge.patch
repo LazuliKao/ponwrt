@@ -1,19 +1,19 @@
 From: FTTR maintainers
-Subject: [PATCH] net: airoha: ppe: support 802.1ad outer VLAN and FTTR VLAN bridge offload
+Subject: [PATCH] net: airoha: ppe: support 802.1ad/802.1Q outer VLAN and FTTR VLAN bridge offload
 
-AN4475-G2 uses standard Linux 802.1ad (0x88a8) VLAN subinterfaces
-(fttr1..fttr16) over fttr0 (GDM4 NBQ0) to map per-ONU GEM ports.
+AN4475-G2 uses standard Linux 802.1ad (0x88a8) VLAN subinterfaces and
+HM2004-DU uses standard Linux 802.1Q (0x8100) VLAN subinterfaces
+(fttr1..fttrN) over fttr0 to map per-ONU GEM ports.
 
 1. Accept an outer ETH_P_8021AD FLOW_ACTION_VLAN_PUSH in airoha_ppe and
    program AIROHA_FOE_IB1_BIND_VPM according to the outer TPID
    (0=none/SP, 1=0x8100, 2=0x88a8) instead of vlan.num. Keep inner
    802.1ad and DSA/WLAN/PON 802.1ad rejected with -EOPNOTSUPP.
-2. Recognize 802.1ad VLAN subinterfaces of fttr0 in
-   airoha_fttr_direction_allowed(), unwrap redirected fttr0 802.1ad VLAN
-   egress into fttr0 + outer 802.1ad push (validating same non-VLAN
-   bridge for ONU-pair flows), and register an indirect TC flowtable
-   block callback so bridge flowtables containing fttr1..fttr16 bind to
-   the PPE.
+2. Recognize 802.1ad and 802.1Q VLAN subinterfaces of fttr0 in
+   airoha_fttr_direction_allowed(), unwrap redirected fttr0 VLAN egress
+   into fttr0 + outer VLAN push (validating same non-VLAN bridge for
+   ONU-pair flows), and register an indirect TC flowtable block callback
+   so bridge flowtables containing fttr1..fttrN bind to the PPE.
 
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
@@ -26,7 +26,7 @@ AN4475-G2 uses standard Linux 802.1ad (0x88a8) VLAN subinterfaces
  
  #include "airoha_regs.h"
  #include "airoha_eth.h"
-@@ -106,6 +108,14 @@ static bool airoha_fttr_bridge_alias(struct net_device *dev)
+@@ -106,6 +108,15 @@ static bool airoha_fttr_bridge_alias(struct net_device *dev)
  	return alias;
  }
  
@@ -35,7 +35,8 @@ AN4475-G2 uses standard Linux 802.1ad (0x88a8) VLAN subinterfaces
 +{
 +	return dev && lower && is_vlan_dev(dev) &&
 +	       vlan_dev_real_dev(dev) == lower &&
-+	       vlan_dev_vlan_proto(dev) == htons(ETH_P_8021AD);
++	       (vlan_dev_vlan_proto(dev) == htons(ETH_P_8021AD) ||
++		vlan_dev_vlan_proto(dev) == htons(ETH_P_8021Q));
 +}
 +
  static bool airoha_fttr_direction_allowed(struct airoha_eth *eth,
@@ -116,12 +117,13 @@ AN4475-G2 uses standard Linux 802.1ad (0x88a8) VLAN subinterfaces
  				return -EOPNOTSUPP;
  
  			data.vlan.hdr[data.vlan.num].id = act->vlan.vid;
-@@ -1550,6 +1570,50 @@ static int airoha_ppe_flow_offload_replace_impl(struct airoha_eth *eth,
+@@ -1550,6 +1571,51 @@ static int airoha_ppe_flow_offload_replace_impl(struct airoha_eth *eth,
  		}
  	}
  
 +	if (odev && is_vlan_dev(odev) &&
-+	    vlan_dev_vlan_proto(odev) == htons(ETH_P_8021AD)) {
++	    (vlan_dev_vlan_proto(odev) == htons(ETH_P_8021AD) ||
++	     vlan_dev_vlan_proto(odev) == htons(ETH_P_8021Q))) {
 +		struct net_device *lower = vlan_dev_real_dev(odev);
 +
 +		if (lower && !strcmp(lower->name, "fttr0") &&
@@ -158,7 +160,7 @@ AN4475-G2 uses standard Linux 802.1ad (0x88a8) VLAN subinterfaces
 +				data.vlan.hdr[1] = data.vlan.hdr[0];
 +			}
 +			data.vlan.hdr[0].id = vlan_dev_vlan_id(odev);
-+			data.vlan.hdr[0].proto = htons(ETH_P_8021AD);
++			data.vlan.hdr[0].proto = vlan_dev_vlan_proto(odev);
 +			data.vlan.num++;
 +			odev = lower;
 +		}
@@ -167,7 +169,7 @@ AN4475-G2 uses standard Linux 802.1ad (0x88a8) VLAN subinterfaces
  	*stage = "ether-address";
  	if (!is_valid_ether_addr(data.eth.h_source) ||
  	    !is_valid_ether_addr(data.eth.h_dest))
-@@ -2005,6 +2070,81 @@ void airoha_ppe_put_dev(struct airoha_ppe_dev *dev)
+@@ -2005,6 +2072,82 @@ void airoha_ppe_put_dev(struct airoha_ppe_dev *dev)
  }
  EXPORT_SYMBOL_GPL(airoha_ppe_put_dev);
  
@@ -202,7 +204,8 @@ AN4475-G2 uses standard Linux 802.1ad (0x88a8) VLAN subinterfaces
 +	    bo->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
 +		return -EOPNOTSUPP;
 +	if (!is_vlan_dev(dev) ||
-+	    vlan_dev_vlan_proto(dev) != htons(ETH_P_8021AD))
++	    (vlan_dev_vlan_proto(dev) != htons(ETH_P_8021AD) &&
++	     vlan_dev_vlan_proto(dev) != htons(ETH_P_8021Q)))
 +		return -EOPNOTSUPP;
 +	lower = vlan_dev_real_dev(dev);
 +	if (!lower || strcmp(lower->name, "fttr0") ||

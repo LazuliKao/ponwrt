@@ -1,0 +1,91 @@
+From: FTTR maintainers
+Subject: [PATCH] net: airoha: drain fttr0 routed flows when an FTTR VLAN port goes down
+
+Routed flowtable entries for an ONU behind an FTTR VLAN subinterface
+(fttrN over fttr0) resolve through vlan_dev_fill_forward_path() and store
+fttr0 as the tuple ingress/egress device rather than fttrN. When a single
+ONU disconnects and userspace brings fttrN down, nf_flow_table_cleanup()
+on fttrN alone misses those routed PPE entries.
+
+Listen for NETDEV_DOWN, NETDEV_UNREGISTER, and NETDEV_CHANGEUPPER on
+fttr0 VLAN subinterfaces and trigger nf_flow_table_cleanup(fttr0).
+
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -765,5 +765,6 @@ struct airoha_ppe {
+ 	struct dentry *debugfs_dir;
+ 	bool hw_initialized;
++	struct notifier_block fttr_netdev_nb;
+ };
+ 
+ struct airoha_eth_soc_data {
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2860,6 +2860,37 @@ static int airoha_ppe_indr_setup_cb(struct net_device *dev, struct Qdisc *sch,
+ 	}
+ }
+ 
++static int airoha_fttr_netdev_event(struct notifier_block *nb,
++				    unsigned long event, void *ptr)
++{
++	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
++	struct net_device *lower;
++	void (*cleanup)(struct net_device *);
++
++	if (event != NETDEV_DOWN && event != NETDEV_UNREGISTER &&
++	    event != NETDEV_CHANGEUPPER)
++		return NOTIFY_DONE;
++	if (event == NETDEV_CHANGEUPPER) {
++		struct netdev_notifier_changeupper_info *info = ptr;
++
++		if (info->linking)
++			return NOTIFY_DONE;
++	}
++	if (!net_eq(dev_net(dev), &init_net))
++		return NOTIFY_DONE;
++
++	lower = __dev_get_by_name(&init_net, "fttr0");
++	if (!lower || !airoha_fttr_vlan_dev(dev, lower))
++		return NOTIFY_DONE;
++
++	cleanup = symbol_get(nf_flow_table_cleanup);
++	if (cleanup) {
++		cleanup(lower);
++		symbol_put(nf_flow_table_cleanup);
++	}
++	return NOTIFY_DONE;
++}
++
+ int airoha_ppe_init(struct airoha_eth *eth)
+ {
+ 	int foe_size, err, ppe_num_stats_entries;
+@@ -3080,13 +3111,21 @@ int airoha_ppe_init(struct airoha_eth *eth)
+ 	err = flow_indr_dev_register(airoha_ppe_indr_setup_cb, eth);
+ 	if (err)
+ 		goto error_debugfs_remove;
++
++	ppe->fttr_netdev_nb.notifier_call = airoha_fttr_netdev_event;
++	err = register_netdevice_notifier(&ppe->fttr_netdev_nb);
++	if (err)
++		goto error_indr_unregister;
+ 
+ 	debugfs_create_file("intra_flows", 0400, ppe->debugfs_dir, ppe,
+ 			    &airoha_intra_fops);
+ 	schedule_delayed_work(&ppe->intra_gc, 2 * HZ);
+ 
+ 	return 0;
+ 
++error_indr_unregister:
++	flow_indr_dev_unregister(airoha_ppe_indr_setup_cb, eth,
++				 airoha_ppe_indr_release);
+ error_debugfs_remove:
+ 	debugfs_remove(ppe->debugfs_dir);
+ error_l2_flow_table_destroy:
+@@ -3114,6 +3157,7 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
+ 			airoha_intra_free(ppe, flow);
+ 	spin_unlock_bh(&ppe_lock);
+ 
++	unregister_netdevice_notifier(&ppe->fttr_netdev_nb);
+ 	flow_indr_dev_unregister(airoha_ppe_indr_setup_cb, eth,
+ 				 airoha_ppe_indr_release);
+ 
